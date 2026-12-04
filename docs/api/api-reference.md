@@ -19,6 +19,7 @@ For the APIs you'll use day to day, see the [Redux Toolkit API docs](/toolkit) a
 ## Top-Level Exports
 
 - [createStore(reducer, preloadedState?, enhancer?)](createStore.md)
+- [createPersistentStore(reducer, options?, preloadedState?)](createPersistentStore.md)
 - [combineReducers(reducers)](combineReducers.md)
 - [applyMiddleware(...middlewares)](applyMiddleware.md)
 - [bindActionCreators(actionCreators, dispatch)](bindActionCreators.md)

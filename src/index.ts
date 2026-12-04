@@ -4,6 +4,10 @@ import combineReducers from './combineReducers'
 import bindActionCreators from './bindActionCreators'
 import applyMiddleware from './applyMiddleware'
 import compose from './compose'
+import {
+  createPersistentStore,
+  createSyncedStore
+} from './createPersistentStore'
 import isAction from './utils/isAction'
 import isPlainObject from './utils/isPlainObject'
 import __DO_NOT_USE__ActionTypes from './utils/actionTypes'
@@ -36,10 +40,22 @@ export type { ActionCreator, ActionCreatorsMapObject } from './types/actions'
 export type { MiddlewareAPI, Middleware } from './types/middleware'
 // actions
 export type { Action, UnknownAction, AnyAction } from './types/actions'
+// persistent action logs
+export type {
+  ActionLogChannel,
+  ActionLogEntry,
+  ActionLogSnapshot,
+  ActionLogStorage,
+  PersistentActionLog,
+  PersistentStore,
+  PersistentStoreOptions
+} from './createPersistentStore'
 
 export {
   createStore,
   legacy_createStore,
+  createPersistentStore,
+  createSyncedStore,
   combineReducers,
   bindActionCreators,
   applyMiddleware,
