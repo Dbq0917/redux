@@ -147,6 +147,14 @@ export default function combineReducers(reducers: {
     unexpectedKeyCache = {}
   }
 
+  // Cache the key count keyed by the identity of the previously received
+  // state. Redux state is immutable, so the same state object fed in again has
+  // an identical key set and can reuse the cached count. Reusing the cache on
+  // the common no-change path avoids allocating a throwaway Object.keys()
+  // array on every dispatch, which adds up across hundreds of combined slices.
+  let previousStateKeyCount: number | undefined
+  let previousInputState: object | undefined
+
   let shapeAssertionError: unknown
   try {
     assertReducerShape(finalReducers)
@@ -194,8 +202,16 @@ export default function combineReducers(reducers: {
       nextState[key] = nextStateForKey
       hasChanged = hasChanged || nextStateForKey !== previousStateForKey
     }
-    hasChanged =
-      hasChanged || finalReducerKeys.length !== Object.keys(state).length
+
+    // The input state's key count only needs Object.keys() when we have not
+    // measured this exact state object before. The same immutable object fed
+    // in again (the common no-change path) reuses the cached count, avoiding
+    // a throwaway array allocation on every dispatch across many slices.
+    if (state !== previousInputState) {
+      previousInputState = state
+      previousStateKeyCount = Object.keys(state).length
+    }
+    hasChanged = hasChanged || finalReducerKeys.length !== previousStateKeyCount
     return hasChanged ? nextState : state
   }
 }

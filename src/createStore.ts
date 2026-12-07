@@ -137,26 +137,38 @@ export function createStore<
   let currentState: S | PreloadedState | undefined = preloadedState as
     | PreloadedState
     | undefined
-  let currentListeners: Map<number, ListenerCallback> | null = new Map()
-  let nextListeners = currentListeners
-  let listenerIdCounter = 0
   let isDispatching = false
 
   /**
-   * This makes a shallow copy of currentListeners so we can use
-   * nextListeners as a temporary list while dispatching.
+   * Listeners live in a singly linked list. Both subscribe and unsubscribe
+   * are O(1) and never copy the whole collection, so mounting thousands of
+   * components stays O(n) instead of the previous O(n^2) (the old Map-based
+   * implementation cloned every listener on each subscribe/unsubscribe).
    *
-   * This prevents any bugs around consumers calling
-   * subscribe/unsubscribe in the middle of a dispatch.
+   * Snapshot semantics during a dispatch are provided without copying: while
+   * each dispatch captures the current list tail as its snapshot boundary, so
+   * nodes appended mid-dispatch are excluded from the running notification.
+   * Nodes unsubscribed while a dispatch is in flight keep their place and are
+   * stamped with the current `dispatchSeq` instead of being unlinked: the
+   * running dispatch still notifies every node active when it started, while a
+   * nested dispatch restarting from the head skips nodes deactivated before it
+   * began. Once the outermost dispatch unwinds, flagged nodes are unlinked in
+   * a single pass.
    */
-  function ensureCanMutateNextListeners() {
-    if (nextListeners === currentListeners) {
-      nextListeners = new Map()
-      currentListeners.forEach((listener, key) => {
-        nextListeners.set(key, listener)
-      })
-    }
+  interface ListenerNode {
+    listener: ListenerCallback
+    next: ListenerNode | null
+    prev: ListenerNode | null
+    active: boolean
+    // Seq of the dispatch during which this node was unsubscribed.
+    deactivatedInSeq: number
   }
+
+  let firstListener: ListenerNode | null = null
+  let lastListener: ListenerNode | null = null
+  let dispatchDepth = 0
+  let dispatchSeq = 0
+  let hasDeferredRemoval = false
 
   /**
    * Reads the state tree managed by the store.
@@ -218,9 +230,19 @@ export function createStore<
 
     let isSubscribed = true
 
-    ensureCanMutateNextListeners()
-    const listenerId = listenerIdCounter++
-    nextListeners.set(listenerId, listener)
+    const node: ListenerNode = {
+      listener,
+      next: null,
+      prev: lastListener,
+      active: true,
+      deactivatedInSeq: -1
+    }
+    if (lastListener === null) {
+      firstListener = node
+    } else {
+      lastListener.next = node
+    }
+    lastListener = node
 
     return function unsubscribe() {
       if (!isSubscribed) {
@@ -235,10 +257,35 @@ export function createStore<
       }
 
       isSubscribed = false
+      node.active = false
+      // Stamp the dispatch currently in flight. That dispatch (and its outer
+      // ancestors that began earlier) still treat the node as part of their
+      // snapshot; a nested dispatch beginning later skips it.
+      node.deactivatedInSeq = dispatchSeq - 1
 
-      ensureCanMutateNextListeners()
-      nextListeners.delete(listenerId)
-      currentListeners = null
+      // Defer physical removal while a dispatch is iterating so the current
+      // traversal keeps a stable chain; they are unlinked once the outermost
+      // dispatch has unwound.
+      if (dispatchDepth > 0) {
+        hasDeferredRemoval = true
+        return
+      }
+
+      removeListener(node)
+    }
+  }
+
+  function removeListener(node: ListenerNode) {
+    const { prev, next } = node
+    if (prev === null) {
+      firstListener = next
+    } else {
+      prev.next = next
+    }
+    if (next === null) {
+      lastListener = prev
+    } else {
+      next.prev = prev
     }
   }
 
@@ -294,6 +341,12 @@ export function createStore<
       throw new Error('Reducers may not dispatch actions.')
     }
 
+    dispatchDepth++
+    const thisDispatchSeq = dispatchSeq++
+    // Snapshot boundary: the tail node at dispatch start. Anything appended
+    // after this point (including inside a nested dispatch) is outside this
+    // dispatch's snapshot and must not be notified by it.
+    const snapshotTail = lastListener
     try {
       isDispatching = true
       currentState = currentReducer(currentState, action)
@@ -301,10 +354,49 @@ export function createStore<
       isDispatching = false
     }
 
-    const listeners = (currentListeners = nextListeners)
-    listeners.forEach(listener => {
-      listener()
-    })
+    // Walk the live linked list up to the captured tail. A node is part of
+    // this snapshot when it is still active, or was deactivated during this
+    // very dispatch (deactivatedInSeq === thisDispatchSeq) and therefore was
+    // active when the dispatch started. Nodes deactivated by an earlier
+    // (possibly nested) dispatch are skipped here.
+    let node = firstListener
+    while (node !== null) {
+      // Advance before invoking the listener: a nested dispatch may unlink
+      // the current node during cleanup, so relying on node.next afterwards
+      // could re-enter an already processed node and loop forever.
+      const next = node.next
+      const { active, deactivatedInSeq, listener } = node
+      // Notify when still active, or when the node was unsubscribed during
+      // this same dispatch (it was active when the dispatch started). A node
+      // deactivated by an earlier nested dispatch is skipped here.
+      if (active || deactivatedInSeq === thisDispatchSeq) {
+        listener()
+      }
+      // `snapshotTail` is the last node that belonged to this dispatch's
+      // snapshot. We compare after invoking it, and since `next` was captured
+      // before the listener ran, unlinking this tail during a nested dispatch
+      // cannot make us overshoot into nodes appended mid-dispatch.
+      if (node === snapshotTail) {
+        break
+      }
+      node = next as ListenerNode | null
+    }
+
+    dispatchDepth--
+
+    if (dispatchDepth === 0 && hasDeferredRemoval) {
+      // The outermost dispatch has unwound and some listeners were removed
+      // mid-dispatch. Unlink every inactive node once before the next round.
+      let candidate = firstListener
+      while (candidate !== null) {
+        const upcoming = candidate.next
+        if (!candidate.active) {
+          removeListener(candidate)
+        }
+        candidate = upcoming
+      }
+      hasDeferredRemoval = false
+    }
     return action
   }
 
